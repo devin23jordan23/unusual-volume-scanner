@@ -2,13 +2,14 @@ import json
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from app.config import DEFAULT_UNIVERSE, MARKET_INDEX_SYMBOLS, Settings, Thresholds, load_settings
 from app.discord import DiscordNotifier
 from app.levels import add_level_context, crossed_round_number, premarket_range
+from app.market_hours import is_market_open, is_premarket, market_session_close
 from app.models import Candle, MovementFeatures, Severity, StockSnapshot, VolumeAlert
 from app.outcomes import AlertOutcomeStore
 from app.profiles import build_intraday_fallback_profile, build_profile, minute_index
@@ -42,6 +43,28 @@ class VolumeScannerTests(unittest.TestCase):
     def setUp(self):
         self.today = date(2026, 9, 18)
         self.profile = build_profile("COIN", historical_candles(), 10, self.today)
+
+    def test_market_calendar_closes_for_thanksgiving(self):
+        thanksgiving = datetime(2026, 11, 26, 10, 0, tzinfo=TZ)
+        self.assertIsNone(market_session_close(thanksgiving.date()))
+        self.assertFalse(is_premarket(now=thanksgiving.replace(hour=8)))
+        self.assertFalse(is_market_open(now=thanksgiving))
+
+    def test_market_calendar_honors_black_friday_early_close(self):
+        before_close = datetime(2026, 11, 27, 12, 59, tzinfo=TZ)
+        at_close = datetime(2026, 11, 27, 13, 0, tzinfo=TZ)
+        self.assertEqual(market_session_close(before_close.date()), time(13, 0))
+        self.assertTrue(is_market_open(now=before_close))
+        self.assertFalse(is_market_open(now=at_close))
+
+    def test_market_calendar_honors_christmas_eve_early_close(self):
+        self.assertEqual(market_session_close(date(2026, 12, 24)), time(13, 0))
+
+    def test_market_calendar_keeps_normal_session_hours(self):
+        normal = datetime(2026, 11, 30, 15, 59, tzinfo=TZ)
+        self.assertEqual(market_session_close(normal.date()), time(16, 0))
+        self.assertTrue(is_market_open(now=normal))
+        self.assertFalse(is_market_open(now=normal.replace(hour=16, minute=0)))
 
     def test_profile_accounts_for_heavy_open(self):
         first_five = self.profile.expected_window(4)
